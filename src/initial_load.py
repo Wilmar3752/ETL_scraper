@@ -57,6 +57,19 @@ def main(source="all", carroya_start_page=1, usados_renting_start_page=1, vendet
         meli_raw = get_data_from_api(num_search_pages="all", product="carros")
         load_source(meli_raw, transform_json_to_df, "meli", now)
 
+    if source == "meli_targets":
+        # Deep one-time seed for the EV/hybrid targets: scrape ALL pages of each model's
+        # search (vs 2 in the daily run) so every currently-listed unit seeds the reports
+        # and /precio · /soat pages. Lands in initial_load/ (Glue table carros_initial).
+        from main import _process_meli_target
+        from meli_targets import TARGETS
+        logging.info(f"Deep initial load for {len(TARGETS)} EV/hybrid targets (all pages each)...")
+        for t in TARGETS:
+            try:
+                _process_meli_target(t, pages="all", prefix="initial_load")
+            except Exception as e:
+                logging.error(f"initial_load meli_target '{t['slug']}' failed: {e}")
+
     if source in ("carroya", "all"):
         s3 = boto3.client('s3')
         _paginated_load(s3, get_carroya_data, transform_carroya_to_df, "carroya", now, start_page=carroya_start_page)
@@ -84,7 +97,7 @@ def main(source="all", carroya_start_page=1, usados_renting_start_page=1, vendet
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser()
-    parser.add_argument("--source", choices=["meli", "carroya", "usados_renting", "vendetunave", "autocosmos", "elpais", "all"], default="all")
+    parser.add_argument("--source", choices=["meli", "meli_targets", "carroya", "usados_renting", "vendetunave", "autocosmos", "elpais", "all"], default="all")
     parser.add_argument("--carroya-start-page", type=int, default=1)
     parser.add_argument("--usados-renting-start-page", type=int, default=1)
     parser.add_argument("--vendetunave-start-page", type=int, default=1)

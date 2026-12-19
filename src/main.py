@@ -34,13 +34,15 @@ MAX_PRICE = 2_000_000_000
 MIN_YEAR, MAX_YEAR = 1990, datetime.now().year + 1
 
 
-def _process_meli_target(t):
-    """Scrape ONE target (2 pages), clean it and load its own dated parquet.
-    Each target is a small, isolated run — its own Lambda invocation / EventBridge rule —
-    so a slow or walled model never eats another's 15-min budget. Each writes a distinct
-    object (`data_<date>_meli_<slug>.parquet`), so a same-day rerun overwrites only itself."""
+def _process_meli_target(t, pages=MELI_TARGETS_PAGES, prefix='carros'):
+    """Scrape ONE target, clean it and load its own dated parquet.
+    Daily per-model runs use ``pages=2`` into ``carros/`` (one small isolated Lambda
+    invocation each, so a slow/walled model never eats another's 15-min budget). The manual
+    deep seed (see initial_load.py) uses ``pages='all'`` into ``initial_load/`` to grab every
+    currently-listed unit at once. Each writes a distinct object
+    (`<prefix>/data_<date>_meli_<slug>.parquet`), so a rerun overwrites only itself."""
     now = datetime.now().date()
-    rows = get_data_from_api(num_search_pages=MELI_TARGETS_PAGES,
+    rows = get_data_from_api(num_search_pages=pages,
                              product='carros', items=MELI_TARGETS_ITEMS, url=t['url'])
     logging.info(f"meli_target {t['slug']}: {t['brand']} {t['line']} -> {len(rows)} listings ({t['url']})")
     clean_rows = []
@@ -74,8 +76,9 @@ def _process_meli_target(t):
     file_name = f"/tmp/data_meli_{t['slug']}.parquet"
     df.to_parquet(file_name, index=False)
     upload_to_s3(file_name, bucket_name='scraper-meli',
-                 object_name=f"carros/data_{now}_meli_{t['slug']}.parquet")
-    logging.info(f"Data processed successfully for meli_target {t['slug']}: {len(df)} records")
+                 object_name=f"{prefix}/data_{now}_meli_{t['slug']}.parquet")
+    logging.info(f"Data processed successfully for meli_target {t['slug']}: {len(df)} records "
+                 f"-> {prefix}/")
 
 
 def main_meli_target(slug):
