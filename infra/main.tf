@@ -151,8 +151,9 @@ resource "aws_cloudwatch_log_group" "lambda" {
 # EventBridge Schedule Rule
 resource "aws_cloudwatch_event_rule" "daily" {
   name                = "${var.project_name}-daily"
-  description         = "Trigger ${var.project_name} Lambda daily at 3 AM UTC"
+  description         = "Legacy single-run trigger (all sources). Superseded by the per-source rules in local.scraper_rules; kept DISABLED so it does not double-scrape."
   schedule_expression = var.schedule_expression
+  state               = "DISABLED"
 }
 
 resource "aws_cloudwatch_event_target" "lambda" {
@@ -277,4 +278,61 @@ resource "aws_lambda_permission" "eventbridge_motor" {
   function_name = aws_lambda_function.this.function_name
   principal     = "events.amazonaws.com"
   source_arn    = aws_cloudwatch_event_rule.motor.arn
+}
+
+# ─── Per-source & targeted EV/hybrid rules ──────────────────────────────────────
+# One EventBridge rule per source, each invoking the Lambda with its own `source`
+# (and `target` for the EV/hybrid per-model runs). These were first created out of
+# band (AWS CLI); codified here so the IaC mirrors reality. `sid` matches the live
+# Lambda permission statement so a `terraform import` + apply is a no-op.
+# To adopt the existing resources into state before the first apply, import each:
+#   terraform import 'aws_cloudwatch_event_rule.source["meli_tesla"]' etl-scraper-meli-tesla
+#   terraform import 'aws_cloudwatch_event_target.source["meli_tesla"]' etl-scraper-meli-tesla/<target-id>
+#   terraform import 'aws_lambda_permission.source["meli_tesla"]' etl-scraper/events-meli-tesla
+# (repeat per key; target-id from `aws events list-targets-by-rule`).
+locals {
+  scraper_rules = {
+    meli           = { name = "etl-scraper-daily-meli",           schedule = "cron(30 3 * * ? *)", sid = "eventbridge-meli",                 input = { source = "meli" } }
+    carroya        = { name = "etl-scraper-daily-carroya",        schedule = "cron(40 3 * * ? *)", sid = "eventbridge-carroya",              input = { source = "carroya" } }
+    vendetunave    = { name = "etl-scraper-daily-vendetunave",    schedule = "cron(10 4 * * ? *)", sid = "eventbridge-vendetunave",          input = { source = "vendetunave" } }
+    usados_renting = { name = "etl-scraper-daily-usados-renting", schedule = "cron(0 17 * * ? *)", sid = "eventbridge-usados-renting",       input = { source = "usados_renting" } }
+    autocosmos     = { name = "etl-scraper-autocosmos",           schedule = "cron(0 4 * * ? *)",  sid = "AllowEventBridgeInvokeAutocosmos", input = { source = "autocosmos" } }
+    autonal        = { name = "etl-scraper-autonal",              schedule = "cron(30 4 * * ? *)", sid = "AllowEventBridgeInvokeAutonal",    input = { source = "autonal" } }
+    elpais         = { name = "etl-scraper-elpais",               schedule = "cron(20 4 * * ? *)", sid = "AllowEventBridgeInvokeElpais",     input = { source = "elpais" } }
+    facebook       = { name = "etl-scraper-facebook",             schedule = "cron(40 4 * * ? *)", sid = "AllowEventBridgeInvokeFacebook",   input = { source = "facebook" } }
+
+    # EV/hybrid targeted per-model runs (00:00–00:36 CO, 4-min apart; before training at 01:00 CO)
+    meli_tesla     = { name = "etl-scraper-meli-tesla",     schedule = "cron(0 5 * * ? *)",  sid = "events-meli-tesla",     input = { source = "meli_target", target = "tesla" } }
+    meli_zeekr     = { name = "etl-scraper-meli-zeekr",     schedule = "cron(4 5 * * ? *)",  sid = "events-meli-zeekr",     input = { source = "meli_target", target = "zeekr" } }
+    meli_geely     = { name = "etl-scraper-meli-geely",     schedule = "cron(8 5 * * ? *)",  sid = "events-meli-geely",     input = { source = "meli_target", target = "geely" } }
+    meli_byd_shark = { name = "etl-scraper-meli-byd-shark", schedule = "cron(12 5 * * ? *)", sid = "events-meli-byd-shark", input = { source = "meli_target", target = "byd-shark" } }
+    meli_mg_hs     = { name = "etl-scraper-meli-mg-hs",     schedule = "cron(16 5 * * ? *)", sid = "events-meli-mg-hs",     input = { source = "meli_target", target = "mg-hs" } }
+    meli_mg_mg4    = { name = "etl-scraper-meli-mg-mg4",    schedule = "cron(20 5 * * ? *)", sid = "events-meli-mg-mg4",    input = { source = "meli_target", target = "mg-mg4" } }
+    meli_haval_h6  = { name = "etl-scraper-meli-haval-h6",  schedule = "cron(24 5 * * ? *)", sid = "events-meli-haval-h6",  input = { source = "meli_target", target = "haval-h6" } }
+    meli_tank_300  = { name = "etl-scraper-meli-tank-300",  schedule = "cron(28 5 * * ? *)", sid = "events-meli-tank-300",  input = { source = "meli_target", target = "tank-300" } }
+    meli_ora_03    = { name = "etl-scraper-meli-ora-03",    schedule = "cron(32 5 * * ? *)", sid = "events-meli-ora-03",    input = { source = "meli_target", target = "ora-03" } }
+    meli_poer      = { name = "etl-scraper-meli-poer",      schedule = "cron(36 5 * * ? *)", sid = "events-meli-poer",      input = { source = "meli_target", target = "poer" } }
+  }
+}
+
+resource "aws_cloudwatch_event_rule" "source" {
+  for_each            = local.scraper_rules
+  name                = each.value.name
+  schedule_expression = each.value.schedule
+}
+
+resource "aws_cloudwatch_event_target" "source" {
+  for_each = local.scraper_rules
+  rule     = aws_cloudwatch_event_rule.source[each.key].name
+  arn      = aws_lambda_function.this.arn
+  input    = jsonencode(each.value.input)
+}
+
+resource "aws_lambda_permission" "source" {
+  for_each      = local.scraper_rules
+  statement_id  = each.value.sid
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.this.function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.source[each.key].arn
 }
