@@ -26,6 +26,94 @@ def main(product):
         logging.error(f"An error occurred while processing data for product: {product}. Error: {str(e)}")
 
 
+# Targeted EV/hybrid models that never show up in the generic `carros` browse.
+MELI_TARGETS_PAGES = 2       # these models are rare: 2 pages (~100 listings) each is plenty
+MELI_TARGETS_ITEMS = 'all'   # keep every card on the page (a MeLi page holds ~48)
+MIN_PRICE = 5_000_000        # below this a listing is a part/toy/typo, not a real car
+MAX_PRICE = 2_000_000_000
+MIN_YEAR, MAX_YEAR = 1990, datetime.now().year + 1
+
+
+def _process_meli_target(t):
+    """Scrape ONE target (2 pages), clean it and load its own dated parquet.
+    Each target is a small, isolated run — its own Lambda invocation / EventBridge rule —
+    so a slow or walled model never eats another's 15-min budget. Each writes a distinct
+    object (`data_<date>_meli_<slug>.parquet`), so a same-day rerun overwrites only itself."""
+    now = datetime.now().date()
+    rows = get_data_from_api(num_search_pages=MELI_TARGETS_PAGES,
+                             product='carros', items=MELI_TARGETS_ITEMS, url=t['url'])
+    logging.info(f"meli_target {t['slug']}: {t['brand']} {t['line']} -> {len(rows)} listings ({t['url']})")
+    clean_rows = []
+    for row in rows:
+        if isinstance(row, dict):
+            row.setdefault('json_ld', None)   # transform needs these columns to exist
+            row.setdefault('specs', None)
+            clean_rows.append(row)
+    if not clean_rows:
+        logging.warning(f"meli_target {t['slug']}: no listings returned")
+        return
+
+    df = transform_json_to_df(clean_rows)
+    df['_created'] = now
+    df['source'] = 'meli'
+
+    # Drop junk (no price / no year / out of range) then dedup within this run
+    # (cross-day repeats are deduped downstream by link/sku).
+    before = len(df)
+    df = df[df['price'].between(MIN_PRICE, MAX_PRICE) & df['year'].between(MIN_YEAR, MAX_YEAR)]
+    df = df.drop_duplicates(subset='link', keep='first')
+    if 'sku' in df.columns:
+        df = df.drop_duplicates(subset='sku', keep='first')
+    logging.info(f"meli_target {t['slug']}: {before} rows -> {len(df)} after filtering/dedup")
+    if df.empty:
+        logging.warning(f"meli_target {t['slug']}: nothing left after filtering")
+        return
+
+    _log_target_counts(df)
+
+    file_name = f"/tmp/data_meli_{t['slug']}.parquet"
+    df.to_parquet(file_name, index=False)
+    upload_to_s3(file_name, bucket_name='scraper-meli',
+                 object_name=f"carros/data_{now}_meli_{t['slug']}.parquet")
+    logging.info(f"Data processed successfully for meli_target {t['slug']}: {len(df)} records")
+
+
+def main_meli_target(slug):
+    """Run a single EV/hybrid target by its slug (see meli_targets.TARGETS).
+    This is what each per-model EventBridge rule invokes: `{"source":"meli_target","target":"<slug>"}`."""
+    try:
+        from meli_targets import TARGETS
+        t = next((x for x in TARGETS if x['slug'] == slug), None)
+        if t is None:
+            logging.error(f"meli_target: unknown target slug '{slug}'. "
+                          f"Known: {[x['slug'] for x in TARGETS]}")
+            return
+        _process_meli_target(t)
+    except Exception as e:
+        logging.error(f"An error occurred while processing meli_target '{slug}'. Error: {str(e)}")
+
+
+def main_meli_targets():
+    """Run every target (manual / backfill convenience). Each still writes its own
+    per-slug parquet, exactly as the scheduled per-model runs do."""
+    from meli_targets import TARGETS
+    for t in TARGETS:
+        try:
+            _process_meli_target(t)
+        except Exception as e:
+            logging.error(f"meli_targets: target '{t['slug']}' failed. Error: {str(e)}")
+
+
+def _log_target_counts(df):
+    """Acceptance report: count by brand / line / year of what was collected."""
+    counts = (df.groupby(['vehicle_brand', 'vehicle_line', 'year'])
+              .size().reset_index(name='n').sort_values('n', ascending=False))
+    logging.info("meli_targets counts (brand | line | year | n):")
+    for _, r in counts.iterrows():
+        flag = '  <-- only %d, thin' % r['n'] if r['n'] < 4 else ''
+        logging.info(f"  {r['vehicle_brand']} | {r['vehicle_line']} | {r['year']} | {r['n']}{flag}")
+
+
 def main_carroya():
     try:
         raw_data = get_carroya_data(num_search_pages=10)

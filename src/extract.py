@@ -17,8 +17,12 @@ def _post(endpoint: str, payload: dict) -> list:
     return response.json()
 
 
-def get_data_from_api(num_search_pages: int = 1, product: str = 'carros', items: int = 50):
-    return _post("/meli/product", {"product": product, "pages": num_search_pages, "items": items})
+def get_data_from_api(num_search_pages: int = 1, product: str = 'carros', items: int = 50,
+                      url: str | None = None):
+    payload = {"product": product, "pages": num_search_pages, "items": items}
+    if url is not None:
+        payload["url"] = url   # scrape a specific brand/model search page instead of the category browse
+    return _post("/meli/product", payload)
 
 
 def get_carroya_data(num_search_pages: int = 1, items: int = 50, start_page: int = 1):

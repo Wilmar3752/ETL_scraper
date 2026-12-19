@@ -4,7 +4,7 @@ import logging
 
 sys.path.insert(0, os.path.join(os.environ.get("LAMBDA_TASK_ROOT", ""), "src"))
 
-from main import main, main_carroya, main_usados_renting, main_vendetunave, main_motor, main_autocosmos, main_elpais, main_autonal, main_facebook
+from main import main, main_carroya, main_usados_renting, main_vendetunave, main_motor, main_autocosmos, main_elpais, main_autonal, main_facebook, main_meli_targets, main_meli_target
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -22,6 +22,28 @@ def handler(event, context):
         except Exception as e:
             results["meli"] = f"error: {str(e)}"
             logger.error(f"ETL failed for meli: {str(e)}")
+
+    # One small run per model: each per-model EventBridge rule sends
+    # {"source": "meli_target", "target": "<slug>"} (2 pages, its own parquet).
+    if source == "meli_target":
+        target = event.get("target")
+        try:
+            main_meli_target(target)
+            results["meli_target"] = f"success ({target})"
+            logger.info(f"ETL completed for meli_target {target}")
+        except Exception as e:
+            results["meli_target"] = f"error: {str(e)}"
+            logger.error(f"ETL failed for meli_target {target}: {str(e)}")
+
+    # Backfill / manual: run every target in one invocation.
+    if source in ("meli_targets", "all"):
+        try:
+            main_meli_targets()
+            results["meli_targets"] = "success"
+            logger.info("ETL completed for meli_targets")
+        except Exception as e:
+            results["meli_targets"] = f"error: {str(e)}"
+            logger.error(f"ETL failed for meli_targets: {str(e)}")
 
     if source in ("carroya", "all"):
         try:
