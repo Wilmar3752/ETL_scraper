@@ -37,7 +37,7 @@ def _download() -> list[dict]:
         page = pages = 1
         while page <= pages:
             r = session.get(f'{HOST}/api/avanzada/getbusquedaavanzada/', timeout=60, params={
-                'CategoriaId': category, 'EstadoId': 1, 'PageSize': PAGE_SIZE, 'PageNumber': page})
+                'CategoriaId': category, 'PageSize': PAGE_SIZE, 'PageNumber': page})
             r.raise_for_status()
             data = r.json()
             pages = data.get('totalPages', 1)
