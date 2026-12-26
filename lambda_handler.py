@@ -5,6 +5,7 @@ import logging
 sys.path.insert(0, os.path.join(os.environ.get("LAMBDA_TASK_ROOT", ""), "src"))
 
 from main import main, main_carroya, main_usados_renting, main_vendetunave, main_motor, main_autocosmos, main_elpais, main_autonal, main_facebook, main_meli_targets, main_meli_target
+from fasecolda import refresh as refresh_fasecolda
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -116,6 +117,15 @@ def handler(event, context):
         except Exception as e:
             results["motor"] = f"error: {str(e)}"
             logger.error(f"ETL failed for motor: {str(e)}")
+
+    # Monthly. {"source": "fasecolda", "upload": false} downloads and compares without replacing the guide.
+    if source == "fasecolda":
+        try:
+            results["fasecolda"] = f"success ({refresh_fasecolda(upload=event.get('upload', True))})"
+            logger.info(f"ETL completed for fasecolda: {results['fasecolda']}")
+        except Exception as e:
+            results["fasecolda"] = f"error: {str(e)}"
+            logger.error(f"ETL failed for fasecolda: {str(e)}")
 
     has_errors = any(v.startswith("error") for v in results.values())
 

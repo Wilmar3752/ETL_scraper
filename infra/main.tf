@@ -121,6 +121,23 @@ resource "aws_iam_role_policy" "s3_get_facebook" {
   })
 }
 
+# The Fasecolda refresh compares each download with the current guide before replacing it (src/fasecolda.py)
+resource "aws_iam_role_policy" "s3_get_fasecolda" {
+  name = "${var.project_name}-s3-get-fasecolda"
+  role = aws_iam_role.lambda.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "s3:GetObject"
+        Resource = "arn:aws:s3:::scraper-meli/fasecolda/fasecolda_liviano_pasajeros.parquet"
+      }
+    ]
+  })
+}
+
 # Lambda Function
 resource "aws_lambda_function" "this" {
   function_name = var.project_name
@@ -134,6 +151,8 @@ resource "aws_lambda_function" "this" {
     variables = {
       SCRAPER_API_URL = var.scraper_api_url
       API_KEY         = var.api_key
+      FASECOLDA_USER  = var.fasecolda_user
+      FASECOLDA_PASS  = var.fasecolda_pass
     }
   }
 
@@ -300,6 +319,8 @@ locals {
     autonal        = { name = "etl-scraper-autonal",              schedule = "cron(30 4 * * ? *)", sid = "AllowEventBridgeInvokeAutonal",    input = { source = "autonal" } }
     elpais         = { name = "etl-scraper-elpais",               schedule = "cron(20 4 * * ? *)", sid = "AllowEventBridgeInvokeElpais",     input = { source = "elpais" } }
     facebook       = { name = "etl-scraper-facebook",             schedule = "cron(40 4 * * ? *)", sid = "AllowEventBridgeInvokeFacebook",   input = { source = "facebook" } }
+    # Monthly, the 5th at 22:00 CO: the 01:00 CO training refresh picks the new guide up
+    fasecolda      = { name = "etl-scraper-fasecolda",            schedule = "cron(0 3 6 * ? *)",  sid = "AllowEventBridgeInvokeFasecolda",  input = { source = "fasecolda" } }
 
     # EV/hybrid targeted per-model runs (00:00–00:36 CO, 4-min apart; before training at 01:00 CO)
     meli_tesla     = { name = "etl-scraper-meli-tesla",     schedule = "cron(0 5 * * ? *)",  sid = "events-meli-tesla",     input = { source = "meli_target", target = "tesla" } }

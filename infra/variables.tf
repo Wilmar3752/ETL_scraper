@@ -39,3 +39,15 @@ variable "api_key" {
   type        = string
   sensitive   = true
 }
+
+variable "fasecolda_user" {
+  description = "User for the Fasecolda guide"
+  type        = string
+  sensitive   = true
+}
+
+variable "fasecolda_pass" {
+  description = "Password for the Fasecolda guide"
+  type        = string
+  sensitive   = true
+}
