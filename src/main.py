@@ -2,9 +2,9 @@ import logging
 from dotenv import load_dotenv
 load_dotenv(override=True)
 from extract import get_data_from_api, get_carroya_data, get_usados_renting_data, get_vendetunave_data, get_motor_data, get_autocosmos_data, get_elpais_data, get_autonal_data, get_facebook_data
-from transform import transform_json_to_df, transform_carroya_to_df, transform_usados_renting_to_df, transform_vendetunave_to_df, transform_autocosmos_to_df, transform_elpais_to_df, transform_autonal_to_df, transform_facebook_to_df
+from transform import transform_json_to_df, fill_known_meli_details, transform_carroya_to_df, transform_usados_renting_to_df, transform_vendetunave_to_df, transform_autocosmos_to_df, transform_elpais_to_df, transform_autonal_to_df, transform_facebook_to_df
 from datetime import datetime
-from load import upload_to_s3, get_stored_skus, read_s3_parquet
+from load import upload_to_s3, get_stored_rows, get_stored_skus, read_s3_parquet
 import pandas as pd
 import argparse
 
@@ -29,6 +29,7 @@ def main(product):
 # Targeted EV/hybrid models that never show up in the generic `carros` browse.
 MELI_TARGETS_PAGES = 2       # these models are rare: 2 pages (~100 listings) each is plenty
 MELI_TARGETS_ITEMS = 'all'   # keep every card on the page (a MeLi page holds ~48)
+MELI_TARGETS_KNOWN_DAYS = 14 # ads stored in this window reuse their details instead of downloading them again
 MIN_PRICE = 5_000_000        # below this a listing is a part/toy/typo, not a real car
 MAX_PRICE = 2_000_000_000
 MIN_YEAR, MAX_YEAR = 1990, datetime.now().year + 1
@@ -40,11 +41,20 @@ def _process_meli_target(t, pages=MELI_TARGETS_PAGES, prefix='carros'):
     invocation each, so a slow/walled model never eats another's 15-min budget). The manual
     deep seed (see initial_load.py) uses ``pages='all'`` into ``initial_load/`` to grab every
     currently-listed unit at once. Each writes a distinct object
-    (`<prefix>/data_<date>_meli_<slug>.parquet`), so a rerun overwrites only itself."""
+    (`<prefix>/data_<date>_meli_<slug>.parquet`), so a rerun overwrites only itself.
+
+    Nearly every listing of a daily run was already there the day before, so the daily runs only
+    download the detail page of the new ones; the rest reuse the stored details with today's price and
+    date (training needs the date an ad was last seen, so they cannot just be skipped)."""
     now = datetime.now().date()
+    stored = get_stored_rows(f"meli_{t['slug']}", days=MELI_TARGETS_KNOWN_DAYS, today=now) \
+        if prefix == 'carros' else None
+    known_ids = stored['id'].astype(str).tolist() if stored is not None else None
     rows = get_data_from_api(num_search_pages=pages,
-                             product='carros', items=MELI_TARGETS_ITEMS, url=t['url'])
-    logging.info(f"meli_target {t['slug']}: {t['brand']} {t['line']} -> {len(rows)} listings ({t['url']})")
+                             product='carros', items=MELI_TARGETS_ITEMS, url=t['url'], known_ids=known_ids)
+    logging.info(f"meli_target {t['slug']}: {t['brand']} {t['line']} -> {len(rows)} listings, "
+                 f"{sum(1 for r in rows if isinstance(r, dict) and r.get('is_new') is False)} already stored "
+                 f"({t['url']})")
     clean_rows = []
     for row in rows:
         if isinstance(row, dict):
@@ -55,7 +65,7 @@ def _process_meli_target(t, pages=MELI_TARGETS_PAGES, prefix='carros'):
         logging.warning(f"meli_target {t['slug']}: no listings returned")
         return
 
-    df = transform_json_to_df(clean_rows)
+    df = fill_known_meli_details(transform_json_to_df(clean_rows), stored)
     df['_created'] = now
     df['source'] = 'meli'
 

@@ -121,6 +121,23 @@ resource "aws_iam_role_policy" "s3_get_facebook" {
   })
 }
 
+# The per-model MeLi ETLs reuse the details they already stored (see get_stored_rows)
+resource "aws_iam_role_policy" "s3_get_meli_targets" {
+  name = "${var.project_name}-s3-get-meli-targets"
+  role = aws_iam_role.lambda.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "s3:GetObject"
+        Resource = "arn:aws:s3:::scraper-meli/carros/data_*_meli_*.parquet"
+      }
+    ]
+  })
+}
+
 # The Fasecolda refresh compares each download with the current guide before replacing it (src/fasecolda.py)
 resource "aws_iam_role_policy" "s3_get_fasecolda" {
   name = "${var.project_name}-s3-get-fasecolda"

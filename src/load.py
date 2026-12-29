@@ -41,6 +41,19 @@ def read_s3_parquet(object_name, bucket_name='scraper-meli', columns=None):
     return pd.read_parquet(io.BytesIO(body), columns=columns)
 
 
+def get_stored_rows(source, days, today=None, bucket_name='scraper-meli'):
+    """Latest stored row of each ``id`` in the daily parquets of ``source`` from the last ``days`` days
+    (None when there are none). Rows whose detail page could not be read are left out."""
+    today = today or date.today()
+    stored = [read_s3_parquet(f'carros/data_{today - timedelta(days=offset)}_{source}.parquet', bucket_name=bucket_name)
+              for offset in range(days)]   # newest first
+    stored = [df for df in stored if df is not None and not df.empty]
+    if not stored:
+        return None
+    rows = pd.concat(stored, ignore_index=True)
+    return rows[rows['id'].notna() & rows['sku'].notna()].drop_duplicates(subset='id', keep='first')
+
+
 def get_stored_skus(source, days, today=None, bucket_name='scraper-meli'):
     """``sku`` values in the daily parquets of ``source`` from the last ``days`` days.
 

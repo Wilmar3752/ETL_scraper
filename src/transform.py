@@ -77,6 +77,27 @@ def transform_json_to_df(json_data):
     return data
 
 
+# What a MercadoLibre listing card says; everything else comes from the ad's detail page.
+_MELI_CARD_COLUMNS = ['product', 'price', 'link', 'years', 'mileage', 'location_city', 'location_city2']
+
+
+def fill_known_meli_details(data, stored):
+    """Complete the rows scraped without their detail page (``is_new`` False) with the ones in ``stored``
+    (see load.get_stored_rows): details from the stored row, price and the rest of the card from today's."""
+    if 'is_new' not in data.columns:
+        return data
+    known = data['is_new'].eq(False)
+    data = data.drop(columns='is_new')
+    if stored is None or not known.any():
+        return data
+    cards = data[known].set_index('id')
+    details = stored.set_index('id').reindex(cards.index)
+    for col in _MELI_CARD_COLUMNS:
+        details[col] = cards[col].combine_first(details[col])
+    details = details.reset_index()[list(stored.columns)]
+    return pd.concat([data[~known], details], ignore_index=True) if (~known).any() else details
+
+
 def transform_carroya_to_df(json_data):
     data = pd.DataFrame(json_data)
     data = data[data['product'].notna()]

@@ -18,10 +18,12 @@ def _post(endpoint: str, payload: dict) -> list:
 
 
 def get_data_from_api(num_search_pages: int = 1, product: str = 'carros', items: int = 50,
-                      url: str | None = None):
+                      url: str | None = None, known_ids: list | None = None):
     payload = {"product": product, "pages": num_search_pages, "items": items}
     if url is not None:
         payload["url"] = url   # scrape a specific brand/model search page instead of the category browse
+    if known_ids is not None:
+        payload["known_ids"] = known_ids   # these come back with the card data only and is_new=False
     return _post("/meli/product", payload)
 
 
