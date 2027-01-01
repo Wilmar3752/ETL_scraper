@@ -58,13 +58,15 @@ def get_stored_skus(source, days, today=None, bucket_name='scraper-meli'):
     """``sku`` values in the daily parquets of ``source`` from the last ``days`` days.
 
     Reads the keys by date instead of listing the prefix, so the Lambda only needs s3:GetObject on them.
-    A missing day (no run, or nothing new that day) is skipped.
+    A missing day (no run, or nothing new that day) is skipped. Ads stored without their detail page because of their
+    price or year (``detail_skipped`` in specs_extra) are left out, so they are looked at again if the seller fixes it.
     """
     today = today or date.today()
     skus = set()
     for offset in range(days):
         stored = read_s3_parquet(f'carros/data_{today - timedelta(days=offset)}_{source}.parquet',
-                                 bucket_name=bucket_name, columns=['sku'])
+                                 bucket_name=bucket_name, columns=['sku', 'specs_extra'])
         if stored is not None:
+            stored = stored[~stored['specs_extra'].astype('string').str.contains('"detail_skipped"', na=False)]
             skus.update(stored['sku'].dropna().astype(str))
     return sorted(skus)

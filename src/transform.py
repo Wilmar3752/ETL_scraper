@@ -506,24 +506,41 @@ def _facebook_clean(text):
     return re.sub(r'\s+', ' ', text.replace('+', ' ')).strip() or None
 
 
-_KM_RE = re.compile(r'(?<![\d.,])(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(mil)?\s*'
-                    r'(?:km|kms|kil[oó]metros|kilometraje)\b', re.IGNORECASE)
+_KM_NUMBER = r'(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)'
+_KM_WORD = r'(?:km|kms|kmts?|kil[oó]metros?|kil[oó]metra?je)'
+# '144.460 km', '39mil kms'. In 'Modelo: 2023 Km: 63.156' or 'Motor 1.600 Km 84.000' the word labels the number after it.
+_KM_RE = re.compile(r'(?<!\d)(?<!\d[.,])' + _KM_NUMBER + r'\s*(mil)?\s*(?:de\s+)?' + _KM_WORD + r'\b'
+                    + r'(?!\s*[:=]\s*\*?\d|[\s*\-–]*\d{1,3}[.,]\d{3}(?![.,]?\d)(?!\s*cc)|[\s*\-–]*\d{5,6}(?!\d))', re.IGNORECASE)
+# 'Kilometraje: 83.000', 'KM 58.198', 'Recorrido: 79.500'. The number must be whole and not an engine size or a price.
+_KM_LABEL_RE = re.compile(r'(?<!\w)(?:' + _KM_WORD + r'|recorrido)[ \t]*[:=*\-–.]*[ \t]*\*?' + _KM_NUMBER
+                          + r'(?![.,]?\d)[ \t]*(mil\b)?(?!\s*(?:mill|cc\b|c\.c|cm3|lts?\b|litros|pesos|hp\b|rpm|%))',
+                          re.IGNORECASE)
+# Kilometres that are not the odometer: 'garantía de 5 años o 100.000 km', 'mantenimiento cada 5.000 km'
+_KM_OTHER_RE = re.compile(r'garant|\bcada\b|aceite|\b(?:para|hace)\s*$|pr[oó]xim[oa]\s+(?:cambio|manten|servic|revis)',
+                          re.IGNORECASE)
 
 
 def _facebook_km(text):
-    """Mileage written in the description: '144.460 kilómetros' -> 144460, '39mil km' -> 39000.
+    """Mileage written in the ad: '144.460 kilómetros' -> 144460, '39mil km' -> 39000, 'Kilometraje: 83.000' -> 83000.
     Small bare numbers ('53km originales', meaning 53 thousand) are ambiguous and skipped."""
     if not isinstance(text, str):
         return None
-    for number, thousands in _KM_RE.findall(text):
-        if thousands:
-            value = float(number.replace(',', '.')) * 1000
-        elif re.fullmatch(r'\d{1,3}(?:[.,]\d{3})+', number):
-            value = int(re.sub(r'[.,]', '', number))
-        else:
-            value = float(number.replace(',', '.'))
-        if 1000 <= value <= 1_500_000:
-            return int(value)
+    for pattern in (_KM_RE, _KM_LABEL_RE):
+        for match in pattern.finditer(text):
+            number, thousands = match.groups()
+            before = re.split(r'[\n.,;|•✅*]', text[max(0, match.start() - 40):match.start()])[-1]
+            if _KM_OTHER_RE.search(before):
+                continue
+            if thousands:
+                value = float(number.replace(',', '.')) * 1000
+            elif re.fullmatch(r'\d{1,3}(?:[.,]\d{3})+', number):
+                value = int(re.sub(r'[.,]', '', number))
+            else:
+                value = float(number.replace(',', '.'))
+                if 1950 <= value <= 2049:   # '2019 km' / 'km 2019': the model year, not the mileage
+                    continue
+            if 1000 <= value <= 1_500_000:
+                return int(value)
     return None
 
 
@@ -574,7 +591,8 @@ def transform_facebook_to_df(json_data):
     data['year'] = pd.to_numeric(data['year'], errors='coerce').astype('Int64')
     data['years'] = data['year'].copy()
     data['mileage'] = pd.to_numeric(data['mileage'], errors='coerce') \
-        .combine_first(data['description'].map(_facebook_km)).fillna(0).astype(int)
+        .combine_first(data['description'].map(_facebook_km)) \
+        .combine_first(data['title'].map(_facebook_km)).fillna(0).astype(int)
 
     # 'Villavicencio, Meta' / 'Bogotá, D.C., Colombia' -> city, department
     parts = data['city'].fillna('').str.replace(r',\s*Colombia$', '', regex=True).str.split(',', n=1)
@@ -584,7 +602,9 @@ def transform_facebook_to_df(json_data):
     data['sku'] = data['ad_id'].astype(str)
     data['id'] = pd.to_numeric(data['ad_id'], errors='coerce').astype('Int64')
     data['specs_extra'] = data.apply(
-        lambda r: json.dumps({'published_at': r.get('published_at'), 'search_city': r.get('search_city')}), axis=1)
+        lambda r: json.dumps({'published_at': r.get('published_at'), 'search_city': r.get('search_city'),
+                              **({'detail_skipped': r['detail_skipped']}
+                                 if isinstance(r.get('detail_skipped'), str) else {})}), axis=1)
 
     for col in ['linea', 'color', 'body_type', 'engine', 'horsepower', 'traction_control', 'steering',
                 'last_plate_digit', 'plate_parity', 'single_owner', 'negotiable_price', 'json_ld_extra']:
@@ -593,7 +613,7 @@ def transform_facebook_to_df(json_data):
     data['seating_capacity'] = pd.array([pd.NA] * len(data), dtype='Int64')
 
     data.drop(columns=['source', 'url', 'ad_id', 'title', 'brand', 'line', 'condition', 'city',
-                       'published_at', 'search_city', 'is_new', '_created'],
+                       'published_at', 'search_city', 'is_new', 'detail_skipped', '_created'],
               errors='ignore', inplace=True)
 
     return data
